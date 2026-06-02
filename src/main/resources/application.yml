@@ -6,8 +6,11 @@ spring:
     name: collibra-openlineage
   servlet:
     multipart:
-      max-file-size: 50MB
-      max-request-size: 50MB
+      max-file-size: 200MB
+      max-request-size: 200MB
+
+lineage:
+  batch-size: 500
 
 marquez:
   base-url: http://localhost:5000
