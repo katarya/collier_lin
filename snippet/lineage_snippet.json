@@ -1,0 +1,102 @@
+[
+	{
+		"src": {
+			"nodes": [
+				{
+					"name": "Denodo-Edge_System",
+					"type": "System"
+				},
+				{
+					"name": "dda_hospital",
+					"type": "Database"
+				},
+				{
+					"name": "dda_hospital",
+					"type": "Schema"
+				}
+			],
+			"parent": {
+				"name": "rv_system_patient_state_hourly_w_encounter_summary_all",
+				"type": "Table"
+			},
+			"leaf": {
+				"name": "transfer_region_geo_t1",
+				"type": "Column"
+			}
+		},
+		"trg": {
+			"nodes": [
+				{
+					"name": "Denodo-Edge_System",
+					"type": "System"
+				},
+				{
+					"name": "dda_hospital",
+					"type": "Database"
+				},
+				{
+					"name": "dda_hospital",
+					"type": "Schema"
+				}
+			],
+			"parent": {
+				"name": "rv_system_state_hourly",
+				"type": "Table"
+			},
+			"leaf": {
+				"name": "transfer_region_geo_t1",
+				"type": "Column"
+			}
+		}
+	},
+	{
+		"src": {
+			"nodes": [
+				{
+					"name": "ROCCLA002QL001_System",
+					"type": "System"
+				},
+				{
+					"name": "CLARITY",
+					"type": "Database"
+				},
+				{
+					"name": "dbo",
+					"type": "Schema"
+				}
+			],
+			"parent": {
+				"name": "PATIENT",
+				"type": "Table"
+			},
+			"leaf": {
+				"name": "VETERAN_STATUS_C",
+				"type": "Column"
+			}
+		},
+		"trg": {
+			"nodes": [
+				{
+					"name": "Denodo-Edge_System",
+					"type": "System"
+				},
+				{
+					"name": "global",
+					"type": "Database"
+				},
+				{
+					"name": "global",
+					"type": "Schema"
+				}
+			],
+			"parent": {
+				"name": "bv_clarity_dbo_patient",
+				"type": "Table"
+			},
+			"leaf": {
+				"name": "veteran_status_c",
+				"type": "Column"
+			}
+		}
+	}
+]

@@ -1,0 +1,23 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: collibra-openlineage
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+
+marquez:
+  base-url: http://localhost:5000
+  api-path: /api/v1/lineage
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
