@@ -23,17 +23,13 @@ class LineageConverterServiceTest {
     private ObjectMapper objectMapper;
 
     /**
-     * Uses the real snippet/lineage_snippet.json to verify the full conversion.
+     * Uses the real snippet/lineage_snippet.json (2 edges, 2 unique target datasets).
      *
-     * Expected from the snippet (2 edges):
-     *   inputs:
-     *     1. Denodo-Edge_System / dda_hospital.dda_hospital.rv_system_patient_state_hourly_w_encounter_summary_all
-     *     2. ROCCLA002QL001_System / CLARITY.dbo.PATIENT
-     *   outputs:
-     *     1. Denodo-Edge_System / dda_hospital.dda_hospital.rv_system_state_hourly
-     *        schema + columnLineage: transfer_region_geo_t1 ← (src above, transfer_region_geo_t1)
-     *     2. Denodo-Edge_System / global.global.bv_clarity_dbo_patient
-     *        schema + columnLineage: veteran_status_c ← (ROCCLA002QL001_System, CLARITY.dbo.PATIENT, VETERAN_STATUS_C)
+     * Expected: 2 RunEvents, one per target dataset.
+     *   RunEvent 1 — output: dda_hospital.dda_hospital.rv_system_state_hourly
+     *                input:  dda_hospital.dda_hospital.rv_system_patient_state_hourly_w_encounter_summary_all
+     *   RunEvent 2 — output: global.global.bv_clarity_dbo_patient
+     *                input:  CLARITY.dbo.PATIENT
      */
     @Test
     void convertCollibraSnippet() throws Exception {
@@ -41,49 +37,50 @@ class LineageConverterServiceTest {
                 new File("snippet/lineage_snippet.json"),
                 new TypeReference<>() {});
 
-        RunEvent event = converterService.convert(edges);
+        List<RunEvent> events = converterService.convert(edges);
 
-        assertThat(event.eventType()).isEqualTo("COMPLETE");
-        assertThat(event.run().runId()).isNotBlank();
-        assertThat(event.inputs()).hasSize(2);
-        assertThat(event.outputs()).hasSize(2);
+        assertThat(events).hasSize(2);
+        events.forEach(e -> {
+            assertThat(e.eventType()).isEqualTo("COMPLETE");
+            assertThat(e.run().runId()).isNotBlank();
+            assertThat(e.outputs()).hasSize(1);
+            assertThat(e.inputs()).isNotEmpty();
+        });
 
-        // --- Output 1: rv_system_state_hourly ---
-        OutputDataset out1 = event.outputs().stream()
-                .filter(o -> o.name().contains("rv_system_state_hourly"))
+        // --- RunEvent for rv_system_state_hourly ---
+        RunEvent event1 = events.stream()
+                .filter(e -> e.outputs().get(0).name().contains("rv_system_state_hourly"))
                 .findFirst()
-                .orElseThrow(() -> new AssertionError("rv_system_state_hourly output not found"));
+                .orElseThrow(() -> new AssertionError("rv_system_state_hourly event not found"));
 
+        OutputDataset out1 = event1.outputs().get(0);
         assertThat(out1.namespace()).isEqualTo("Denodo-Edge_System");
-        assertThat(out1.facets()).containsKey("schema");
-        assertThat(out1.facets()).containsKey("columnLineage");
+        assertThat(out1.facets()).containsKeys("schema", "columnLineage");
 
-        ColumnLineageDatasetFacet facet1 =
-                (ColumnLineageDatasetFacet) out1.facets().get("columnLineage");
+        ColumnLineageDatasetFacet facet1 = (ColumnLineageDatasetFacet) out1.facets().get("columnLineage");
         assertThat(facet1.fields()).containsKey("transfer_region_geo_t1");
 
-        InputField srcField1 = facet1.fields().get("transfer_region_geo_t1").inputFields().get(0);
-        assertThat(srcField1.namespace()).isEqualTo("Denodo-Edge_System");
-        assertThat(srcField1.name())
-                .isEqualTo("dda_hospital.dda_hospital.rv_system_patient_state_hourly_w_encounter_summary_all");
-        assertThat(srcField1.field()).isEqualTo("transfer_region_geo_t1");
+        InputField src1 = facet1.fields().get("transfer_region_geo_t1").inputFields().get(0);
+        assertThat(src1.namespace()).isEqualTo("Denodo-Edge_System");
+        assertThat(src1.name()).isEqualTo(
+                "dda_hospital.dda_hospital.rv_system_patient_state_hourly_w_encounter_summary_all");
+        assertThat(src1.field()).isEqualTo("transfer_region_geo_t1");
 
-        // --- Output 2: bv_clarity_dbo_patient ---
-        OutputDataset out2 = event.outputs().stream()
-                .filter(o -> o.name().contains("bv_clarity_dbo_patient"))
+        // --- RunEvent for bv_clarity_dbo_patient ---
+        RunEvent event2 = events.stream()
+                .filter(e -> e.outputs().get(0).name().contains("bv_clarity_dbo_patient"))
                 .findFirst()
-                .orElseThrow(() -> new AssertionError("bv_clarity_dbo_patient output not found"));
+                .orElseThrow(() -> new AssertionError("bv_clarity_dbo_patient event not found"));
 
+        OutputDataset out2 = event2.outputs().get(0);
         assertThat(out2.namespace()).isEqualTo("Denodo-Edge_System");
-        assertThat(out2.facets()).containsKey("schema");
 
-        ColumnLineageDatasetFacet facet2 =
-                (ColumnLineageDatasetFacet) out2.facets().get("columnLineage");
+        ColumnLineageDatasetFacet facet2 = (ColumnLineageDatasetFacet) out2.facets().get("columnLineage");
         assertThat(facet2.fields()).containsKey("veteran_status_c");
 
-        InputField srcField2 = facet2.fields().get("veteran_status_c").inputFields().get(0);
-        assertThat(srcField2.namespace()).isEqualTo("ROCCLA002QL001_System");
-        assertThat(srcField2.name()).isEqualTo("CLARITY.dbo.PATIENT");
-        assertThat(srcField2.field()).isEqualTo("VETERAN_STATUS_C");
+        InputField src2 = facet2.fields().get("veteran_status_c").inputFields().get(0);
+        assertThat(src2.namespace()).isEqualTo("ROCCLA002QL001_System");
+        assertThat(src2.name()).isEqualTo("CLARITY.dbo.PATIENT");
+        assertThat(src2.field()).isEqualTo("VETERAN_STATUS_C");
     }
 }

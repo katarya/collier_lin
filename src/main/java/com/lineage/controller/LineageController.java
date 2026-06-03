@@ -104,20 +104,21 @@ public class LineageController {
     }
 
     /**
-     * Reads edges from the iterator in batches of {@code batchSize}, converts each batch
-     * to a RunEvent, and passes it to the handler. Only one batch is held in memory at a time.
+     * Reads edges from the iterator in batches of {@code batchSize}.
+     * Each batch is converted into one RunEvent per unique target dataset and passed to the handler.
+     * Only one batch of edges is held in memory at a time.
      */
     private void processBatches(MappingIterator<CollibraEdge> it, Consumer<RunEvent> handler) {
         List<CollibraEdge> batch = new ArrayList<>(batchSize);
         while (it.hasNext()) {
             batch.add(it.next());
             if (batch.size() == batchSize) {
-                handler.accept(converterService.convert(batch));
+                converterService.convert(batch).forEach(handler);
                 batch.clear();
             }
         }
         if (!batch.isEmpty()) {
-            handler.accept(converterService.convert(batch));
+            converterService.convert(batch).forEach(handler);
         }
     }
 }
