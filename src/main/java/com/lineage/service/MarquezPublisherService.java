@@ -1,18 +1,26 @@
 package com.lineage.service;
 
-import com.lineage.model.openlineage.RunEvent;
+import io.openlineage.client.OpenLineage;
+import io.openlineage.client.OpenLineageClient;
+import io.openlineage.client.OpenLineageClientException;
+import io.openlineage.client.transports.HttpConfig;
+import io.openlineage.client.transports.HttpTransport;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.*;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClientResponseException;
-import org.springframework.web.client.RestTemplate;
+
+import java.net.URI;
 
 /**
- * Publishes an OpenLineage RunEvent to a running Marquez instance.
+ * Publishes OpenLineage RunEvents to a running Marquez instance.
  *
- * Configure marquez.base-url in application.yml (default: http://localhost:5000).
+ * Uses the official OpenLineage {@link OpenLineageClient} over an {@link HttpTransport},
+ * which handles serialization, retries and error reporting consistently with the spec.
+ *
+ * Configure {@code marquez.base-url} / {@code marquez.api-path} in application.yml
+ * (defaults: http://localhost:5000 and /api/v1/lineage).
  */
 @Service
 public class MarquezPublisherService {
@@ -25,24 +33,23 @@ public class MarquezPublisherService {
     @Value("${marquez.api-path:/api/v1/lineage}")
     private String apiPath;
 
-    private final RestTemplate restTemplate;
+    private OpenLineageClient client;
 
-    public MarquezPublisherService(RestTemplate restTemplate) {
-        this.restTemplate = restTemplate;
+    @PostConstruct
+    void init() {
+        HttpConfig httpConfig = new HttpConfig();
+        httpConfig.setUrl(URI.create(marquezBaseUrl));
+        httpConfig.setEndpoint(apiPath);
+        this.client = new OpenLineageClient(new HttpTransport(httpConfig));
+        log.info("Marquez publisher targeting {}{}", marquezBaseUrl, apiPath);
     }
 
-    public void publish(RunEvent event) {
-        String url = marquezBaseUrl + apiPath;
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-
+    public void publish(OpenLineage.RunEvent event) {
         try {
-            restTemplate.postForEntity(url, new HttpEntity<>(event, headers), String.class);
-        } catch (RestClientResponseException e) {
-            // Marquez returned a 4xx/5xx — include the response body so the caller knows why
-            String detail = String.format("Marquez rejected RunEvent — HTTP %s: %s",
-                    e.getStatusCode(), e.getResponseBodyAsString());
-            log.error(detail);
+            client.emit(event);
+        } catch (OpenLineageClientException e) {
+            String detail = "Marquez rejected RunEvent: " + e.getMessage();
+            log.error(detail, e);
             throw new RuntimeException(detail, e);
         }
     }

@@ -4,9 +4,10 @@ import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.MappingIterator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lineage.model.collibra.CollibraEdge;
-import com.lineage.model.openlineage.RunEvent;
 import com.lineage.service.LineageConverterService;
 import com.lineage.service.MarquezPublisherService;
+import io.openlineage.client.OpenLineage;
+import io.openlineage.client.OpenLineageClientUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -26,8 +27,12 @@ import java.util.function.Consumer;
  * Both endpoints stream-parse the input with Jackson's MappingIterator so only
  * {@code lineage.batch-size} edges are held in memory at a time.
  *
- * POST /api/v1/lineage/convert  – returns a JSON array of RunEvents (one per batch)
- * POST /api/v1/lineage/publish  – publishes each batch to Marquez, returns event count
+ * RunEvents are serialized with the OpenLineage client's own ObjectMapper
+ * ({@link OpenLineageClientUtils#newObjectMapper()}) so the output JSON matches the
+ * OpenLineage spec exactly (event time, producer URI, schemaURL, omitted nulls).
+ *
+ * POST /api/v1/lineage/convert  – returns a JSON array of RunEvents (one per target dataset)
+ * POST /api/v1/lineage/publish  – publishes each RunEvent to Marquez, returns event count
  */
 @RestController
 @RequestMapping("/api/v1/lineage")
@@ -38,14 +43,19 @@ public class LineageController {
 
     private final LineageConverterService converterService;
     private final MarquezPublisherService publisherService;
-    private final ObjectMapper objectMapper;
+
+    /** Parses the Collibra input (Spring-managed, configured for our records). */
+    private final ObjectMapper collibraMapper;
+
+    /** Serializes OpenLineage events per spec; independent of Spring's mapper config. */
+    private final ObjectMapper openLineageMapper = OpenLineageClientUtils.newObjectMapper();
 
     public LineageController(LineageConverterService converterService,
                              MarquezPublisherService publisherService,
-                             ObjectMapper objectMapper) {
+                             ObjectMapper collibraMapper) {
         this.converterService = converterService;
         this.publisherService = publisherService;
-        this.objectMapper = objectMapper;
+        this.collibraMapper = collibraMapper;
     }
 
     /**
@@ -62,13 +72,13 @@ public class LineageController {
         var inputStream = file.getInputStream();
 
         StreamingResponseBody body = outputStream -> {
-            try (MappingIterator<CollibraEdge> it = objectMapper.readerFor(CollibraEdge.class)
+            try (MappingIterator<CollibraEdge> it = collibraMapper.readerFor(CollibraEdge.class)
                          .readValues(inputStream);
-                 JsonGenerator gen = objectMapper.createGenerator(outputStream)) {
+                 JsonGenerator gen = openLineageMapper.createGenerator(outputStream)) {
                 gen.writeStartArray();
                 processBatches(it, event -> {
                     try {
-                        objectMapper.writeValue(gen, event);
+                        openLineageMapper.writeValue(gen, event);
                     } catch (IOException e) {
                         throw new UncheckedIOException(e);
                     }
@@ -83,7 +93,7 @@ public class LineageController {
     }
 
     /**
-     * Convert a Collibra lineage JSON file and publish each RunEvent batch to Marquez.
+     * Convert a Collibra lineage JSON file and publish each RunEvent to Marquez.
      * Returns the number of RunEvents published.
      *
      * curl -F "file=@lineage.json" http://localhost:8080/api/v1/lineage/publish
@@ -93,7 +103,7 @@ public class LineageController {
             @RequestParam("file") MultipartFile file) throws IOException {
 
         int[] count = {0};
-        try (MappingIterator<CollibraEdge> it = objectMapper.readerFor(CollibraEdge.class)
+        try (MappingIterator<CollibraEdge> it = collibraMapper.readerFor(CollibraEdge.class)
                      .readValues(file.getInputStream())) {
             processBatches(it, event -> {
                 publisherService.publish(event);
@@ -108,7 +118,8 @@ public class LineageController {
      * Each batch is converted into one RunEvent per unique target dataset and passed to the handler.
      * Only one batch of edges is held in memory at a time.
      */
-    private void processBatches(MappingIterator<CollibraEdge> it, Consumer<RunEvent> handler) {
+    private void processBatches(MappingIterator<CollibraEdge> it,
+                                Consumer<OpenLineage.RunEvent> handler) {
         List<CollibraEdge> batch = new ArrayList<>(batchSize);
         while (it.hasNext()) {
             batch.add(it.next());

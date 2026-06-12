@@ -3,7 +3,7 @@ package com.lineage.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lineage.model.collibra.CollibraEdge;
-import com.lineage.model.openlineage.*;
+import io.openlineage.client.OpenLineage;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,50 +37,56 @@ class LineageConverterServiceTest {
                 new File("snippet/lineage_snippet.json"),
                 new TypeReference<>() {});
 
-        List<RunEvent> events = converterService.convert(edges);
+        List<OpenLineage.RunEvent> events = converterService.convert(edges);
 
         assertThat(events).hasSize(2);
         events.forEach(e -> {
-            assertThat(e.eventType()).isEqualTo("COMPLETE");
-            assertThat(e.run().runId()).isNotBlank();
-            assertThat(e.outputs()).hasSize(1);
-            assertThat(e.inputs()).isNotEmpty();
+            assertThat(e.getEventType()).isEqualTo(OpenLineage.RunEvent.EventType.COMPLETE);
+            assertThat(e.getRun().getRunId()).isNotNull();
+            assertThat(e.getEventTime()).isNotNull();
+            assertThat(e.getOutputs()).hasSize(1);
+            assertThat(e.getInputs()).isNotEmpty();
         });
 
         // --- RunEvent for rv_system_state_hourly ---
-        RunEvent event1 = events.stream()
-                .filter(e -> e.outputs().get(0).name().contains("rv_system_state_hourly"))
+        OpenLineage.RunEvent event1 = events.stream()
+                .filter(e -> e.getOutputs().get(0).getName().contains("rv_system_state_hourly"))
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("rv_system_state_hourly event not found"));
 
-        OutputDataset out1 = event1.outputs().get(0);
-        assertThat(out1.namespace()).isEqualTo("Denodo-Edge_System");
-        assertThat(out1.facets()).containsKeys("schema", "columnLineage");
+        OpenLineage.OutputDataset out1 = event1.getOutputs().get(0);
+        assertThat(out1.getNamespace()).isEqualTo("Denodo-Edge_System");
+        assertThat(out1.getFacets().getSchema()).isNotNull();
+        assertThat(out1.getFacets().getColumnLineage()).isNotNull();
 
-        ColumnLineageDatasetFacet facet1 = (ColumnLineageDatasetFacet) out1.facets().get("columnLineage");
-        assertThat(facet1.fields()).containsKey("transfer_region_geo_t1");
+        OpenLineage.ColumnLineageDatasetFacetFieldsAdditional col1 =
+                out1.getFacets().getColumnLineage().getFields().getAdditionalProperties()
+                        .get("transfer_region_geo_t1");
+        assertThat(col1).isNotNull();
 
-        InputField src1 = facet1.fields().get("transfer_region_geo_t1").inputFields().get(0);
-        assertThat(src1.namespace()).isEqualTo("Denodo-Edge_System");
-        assertThat(src1.name()).isEqualTo(
+        OpenLineage.InputField src1 = col1.getInputFields().get(0);
+        assertThat(src1.getNamespace()).isEqualTo("Denodo-Edge_System");
+        assertThat(src1.getName()).isEqualTo(
                 "dda_hospital.dda_hospital.rv_system_patient_state_hourly_w_encounter_summary_all");
-        assertThat(src1.field()).isEqualTo("transfer_region_geo_t1");
+        assertThat(src1.getField()).isEqualTo("transfer_region_geo_t1");
 
         // --- RunEvent for bv_clarity_dbo_patient ---
-        RunEvent event2 = events.stream()
-                .filter(e -> e.outputs().get(0).name().contains("bv_clarity_dbo_patient"))
+        OpenLineage.RunEvent event2 = events.stream()
+                .filter(e -> e.getOutputs().get(0).getName().contains("bv_clarity_dbo_patient"))
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("bv_clarity_dbo_patient event not found"));
 
-        OutputDataset out2 = event2.outputs().get(0);
-        assertThat(out2.namespace()).isEqualTo("Denodo-Edge_System");
+        OpenLineage.OutputDataset out2 = event2.getOutputs().get(0);
+        assertThat(out2.getNamespace()).isEqualTo("Denodo-Edge_System");
 
-        ColumnLineageDatasetFacet facet2 = (ColumnLineageDatasetFacet) out2.facets().get("columnLineage");
-        assertThat(facet2.fields()).containsKey("veteran_status_c");
+        OpenLineage.ColumnLineageDatasetFacetFieldsAdditional col2 =
+                out2.getFacets().getColumnLineage().getFields().getAdditionalProperties()
+                        .get("veteran_status_c");
+        assertThat(col2).isNotNull();
 
-        InputField src2 = facet2.fields().get("veteran_status_c").inputFields().get(0);
-        assertThat(src2.namespace()).isEqualTo("ROCCLA002QL001_System");
-        assertThat(src2.name()).isEqualTo("CLARITY.dbo.PATIENT");
-        assertThat(src2.field()).isEqualTo("VETERAN_STATUS_C");
+        OpenLineage.InputField src2 = col2.getInputFields().get(0);
+        assertThat(src2.getNamespace()).isEqualTo("ROCCLA002QL001_System");
+        assertThat(src2.getName()).isEqualTo("CLARITY.dbo.PATIENT");
+        assertThat(src2.getField()).isEqualTo("VETERAN_STATUS_C");
     }
 }

@@ -25,21 +25,24 @@ Actuator endpoints at runtime: `GET /actuator/health`, `/actuator/info`, `/actua
 
 ## Architecture
 
-Spring Boot 3.2 / Java 17+ / Maven. No Lombok — all model classes are Java records. Single-module project that converts Collibra column-level lineage files into OpenLineage `RunEvent` JSON consumable by Marquez UI.
+Spring Boot 3.2 / Java 17+ / Maven. Collibra input models are Java records (no Lombok). Single-module project that converts Collibra column-level lineage files into OpenLineage `RunEvent` JSON consumable by Marquez UI.
+
+OpenLineage events are built and serialized with the official client library
+(`io.openlineage:openlineage-java`, version in the `openlineage.version` property), so the
+output always matches the OpenLineage spec the client was generated from — including the correct
+`producer` / `schemaURL` values that Marquez validates. There are no hand-rolled OpenLineage model
+classes. Note: the OpenLineage `HttpTransport` needs Apache HttpClient 5.4+, so the pom raises the
+Spring-Boot-managed `httpclient5.version` / `httpcore5.version` past their defaults.
 
 ### Package layout
 
 ```
 com.lineage
 ├── controller/   LineageController      – REST endpoints
-├── service/      LineageConverterService – conversion logic
-│                 MarquezPublisherService – HTTP client to Marquez
-├── model/
-│   ├── collibra/    CollibraEdge, CollibraEndpoint, CollibraNode
-│   └── openlineage/ RunEvent, Run, Job, InputDataset, OutputDataset,
-│                    ColumnLineageDatasetFacet, ColumnLineageField, InputField,
-│                    SchemaDatasetFacet, SchemaField
-└── config/       AppConfig              – RestTemplate bean
+├── service/      LineageConverterService – conversion logic (builds OpenLineage.RunEvent objects)
+│                 MarquezPublisherService – publishes via OpenLineageClient + HttpTransport
+└── model/
+    └── collibra/    CollibraEdge, CollibraEndpoint, CollibraNode
 ```
 
 ### REST API
@@ -63,9 +66,8 @@ Each Collibra file is an array of edges. Each edge has `src` and `trg`, each wit
 Conversion rules:
 - **OpenLineage namespace** = `System` node name (e.g. `Denodo-Edge_System`)
 - **OpenLineage dataset name** = `Database.Schema.Table`
-- Edges are grouped by target dataset; each unique target → one `OutputDataset` with a `ColumnLineage` facet
-- Unique source datasets → `InputDataset` list
-- The whole file maps to a single `RunEvent` (eventType `COMPLETE`)
+- Edges are grouped by target dataset; each unique target → one `RunEvent` (eventType `COMPLETE`) with a single `OutputDataset` carrying a `ColumnLineage` facet
+- The source datasets feeding that target → the `RunEvent`'s `InputDataset` list
 
 ### Configuration
 

@@ -3,18 +3,30 @@ package com.lineage.service;
 import com.lineage.model.collibra.CollibraEdge;
 import com.lineage.model.collibra.CollibraEndpoint;
 import com.lineage.model.collibra.CollibraNode;
-import com.lineage.model.openlineage.*;
+import io.openlineage.client.OpenLineage;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
-import java.util.*;
+import java.net.URI;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
  * Converts a batch of Collibra column-level lineage edges into OpenLineage RunEvents.
  *
+ * Events are built with the official OpenLineage Java client ({@code io.openlineage:openlineage-java}),
+ * so the emitted JSON always matches the OpenLineage spec the client was generated from — including the
+ * correct {@code producer} and {@code schemaURL} values that Marquez validates against.
+ *
  * One RunEvent is produced per unique target dataset in the batch. Each RunEvent has:
- *   - exactly 1 output  (the target table)
+ *   - exactly 1 output  (the target table) carrying a ColumnLineage facet
  *   - N inputs          (only the source tables feeding that specific target)
  *
  * Keeping RunEvents small and target-scoped avoids Marquez payload size limits and
@@ -27,18 +39,20 @@ import java.util.stream.Collectors;
 @Service
 public class LineageConverterService {
 
-    private static final String PRODUCER = "collibra-lineage-converter";
-    private static final String COL_LINEAGE_SCHEMA =
-            "https://openlineage.io/spec/facets/1-0-0/ColumnLineageDatasetFacet.json";
-    private static final String SCHEMA_FACET_SCHEMA =
-            "https://openlineage.io/spec/facets/1-0-2/SchemaDatasetFacet.json";
-    private static final String RUN_EVENT_SCHEMA =
-            "https://openlineage.io/spec/1-0-5/OpenLineage.json";
+    /** Identifies this converter as the producer of the lineage events. */
+    private static final URI PRODUCER =
+            URI.create("https://github.com/lineage/collibra-openlineage");
+
+    private static final String JOB_NAMESPACE = "collibra";
+    private static final String JOB_NAME = "lineage-import";
+
+    /** Factory for all OpenLineage model objects; thread-safe and stateless. */
+    private final OpenLineage ol = new OpenLineage(PRODUCER);
 
     /**
      * Converts a batch of edges into one RunEvent per unique target dataset.
      */
-    public List<RunEvent> convert(List<CollibraEdge> edges) {
+    public List<OpenLineage.RunEvent> convert(List<CollibraEdge> edges) {
         Map<String, List<CollibraEdge>> byTarget = new LinkedHashMap<>();
         for (CollibraEdge edge : edges) {
             byTarget.computeIfAbsent(datasetKey(edge.trg()), k -> new ArrayList<>()).add(edge);
@@ -53,10 +67,30 @@ public class LineageConverterService {
     // -------------------------------------------------------------------------
 
     /** Builds one RunEvent for all edges sharing the same target dataset. */
-    private RunEvent buildRunEvent(List<CollibraEdge> edges) {
-        // Collect input datasets and their referenced columns for this target only
-        Map<String, String[]> inputMeta = new LinkedHashMap<>();  // srcKey -> [namespace, name]
-        Map<String, Set<String>> inputCols = new LinkedHashMap<>();
+    private OpenLineage.RunEvent buildRunEvent(List<CollibraEdge> edges) {
+        OpenLineage.Run run = ol.newRunBuilder()
+                .runId(UUID.randomUUID())
+                .build();
+
+        OpenLineage.Job job = ol.newJobBuilder()
+                .namespace(JOB_NAMESPACE)
+                .name(JOB_NAME)
+                .build();
+
+        return ol.newRunEventBuilder()
+                .eventType(OpenLineage.RunEvent.EventType.COMPLETE)
+                .eventTime(ZonedDateTime.now())
+                .run(run)
+                .job(job)
+                .inputs(buildInputs(edges))
+                .outputs(List.of(buildOutput(edges)))
+                .build();
+    }
+
+    /** One InputDataset per unique source dataset, carrying the columns referenced by this target. */
+    private List<OpenLineage.InputDataset> buildInputs(List<CollibraEdge> edges) {
+        Map<String, String[]> inputMeta = new LinkedHashMap<>();   // srcKey -> [namespace, name]
+        Map<String, Set<String>> inputCols = new LinkedHashMap<>(); // srcKey -> referenced columns
 
         for (CollibraEdge edge : edges) {
             String srcKey = datasetKey(edge.src());
@@ -66,52 +100,61 @@ public class LineageConverterService {
                      .add(edge.src().leaf().name());
         }
 
-        List<InputDataset> inputs = inputMeta.entrySet().stream()
-                .map(e -> new InputDataset(
-                        e.getValue()[0],
-                        e.getValue()[1],
-                        Map.of("schema", schemaFacet(inputCols.get(e.getKey())))))
+        return inputMeta.entrySet().stream()
+                .map(e -> ol.newInputDatasetBuilder()
+                        .namespace(e.getValue()[0])
+                        .name(e.getValue()[1])
+                        .facets(ol.newDatasetFacetsBuilder()
+                                .schema(schemaFacet(inputCols.get(e.getKey())))
+                                .build())
+                        .build())
                 .collect(Collectors.toList());
-
-        return new RunEvent(
-                "COMPLETE",
-                Instant.now().toString(),
-                PRODUCER,
-                RUN_EVENT_SCHEMA,
-                new Run(UUID.randomUUID().toString(), Map.of()),
-                new Job("collibra", "lineage-import", Map.of()),
-                inputs,
-                List.of(buildOutputDataset(edges))
-        );
     }
 
-    private OutputDataset buildOutputDataset(List<CollibraEdge> edges) {
+    /** The single OutputDataset for this target, with schema + column-level lineage facets. */
+    private OpenLineage.OutputDataset buildOutput(List<CollibraEdge> edges) {
         CollibraEndpoint trg = edges.get(0).trg();
 
-        Map<String, ColumnLineageField> fields = new LinkedHashMap<>();
+        // output column -> ordered list of source input fields feeding it
+        Map<String, List<OpenLineage.InputField>> fields = new LinkedHashMap<>();
         for (CollibraEdge edge : edges) {
             String outputColumn = edge.trg().leaf().name();
-            InputField inputField = new InputField(
-                    namespace(edge.src()),
-                    datasetName(edge.src()),
-                    edge.src().leaf().name()
-            );
-            fields.computeIfAbsent(outputColumn, k -> new ColumnLineageField(new ArrayList<>()))
-                    .inputFields().add(inputField);
+            OpenLineage.InputField inputField = ol.newInputFieldBuilder()
+                    .namespace(namespace(edge.src()))
+                    .name(datasetName(edge.src()))
+                    .field(edge.src().leaf().name())
+                    .build();
+            fields.computeIfAbsent(outputColumn, k -> new ArrayList<>()).add(inputField);
         }
 
-        Map<String, Object> facets = new LinkedHashMap<>();
-        facets.put("schema", schemaFacet(fields.keySet()));
-        facets.put("columnLineage", new ColumnLineageDatasetFacet(PRODUCER, COL_LINEAGE_SCHEMA, fields));
+        OpenLineage.ColumnLineageDatasetFacetFieldsBuilder fieldsBuilder =
+                ol.newColumnLineageDatasetFacetFieldsBuilder();
+        fields.forEach((column, inputFields) ->
+                fieldsBuilder.put(column, ol.newColumnLineageDatasetFacetFieldsAdditionalBuilder()
+                        .inputFields(inputFields)
+                        .build()));
 
-        return new OutputDataset(namespace(trg), datasetName(trg), facets);
+        OpenLineage.ColumnLineageDatasetFacet columnLineage = ol.newColumnLineageDatasetFacetBuilder()
+                .fields(fieldsBuilder.build())
+                .build();
+
+        OpenLineage.DatasetFacets facets = ol.newDatasetFacetsBuilder()
+                .schema(schemaFacet(fields.keySet()))
+                .columnLineage(columnLineage)
+                .build();
+
+        return ol.newOutputDatasetBuilder()
+                .namespace(namespace(trg))
+                .name(datasetName(trg))
+                .facets(facets)
+                .build();
     }
 
-    private SchemaDatasetFacet schemaFacet(Collection<String> columnNames) {
-        List<SchemaField> schemaFields = columnNames.stream()
-                .map(name -> new SchemaField(name, null))
+    private OpenLineage.SchemaDatasetFacet schemaFacet(Collection<String> columnNames) {
+        List<OpenLineage.SchemaDatasetFacetFields> schemaFields = columnNames.stream()
+                .map(name -> ol.newSchemaDatasetFacetFieldsBuilder().name(name).build())
                 .collect(Collectors.toList());
-        return new SchemaDatasetFacet(PRODUCER, SCHEMA_FACET_SCHEMA, schemaFields);
+        return ol.newSchemaDatasetFacetBuilder().fields(schemaFields).build();
     }
 
     private String namespace(CollibraEndpoint ep) {
